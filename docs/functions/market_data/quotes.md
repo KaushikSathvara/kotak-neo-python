@@ -175,6 +175,7 @@ Commonly used `exchange_segment` values are `nse_cm`, `nse_com`, `bse_cm`, `nse_
 | `exchange_token` | string | Instrument token |
 | `display_symbol` | string | Display symbol (e.g., HDFCBANK-EQ) |
 | `exchange` | string | Exchange segment |
+| `lstup_time` | string | Last update time, as Unix epoch seconds (e.g. `"1782374657"`). `"0"` if the instrument has not been updated yet (e.g. an untraded F&O contract). The SDK normalizes this even when the backend sends a JavaScript date string (e.g. `"Fri Oct 30 2026 05:30:00 GMT+0530 (India Standard Time)"`) instead. |
 | `ltp` | string | Last Traded Price |
 | `last_traded_quantity` | string | Last traded quantity |
 | `total_buy` | string | Total buy quantity |

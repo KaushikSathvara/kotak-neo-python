@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Fixes
+- **`quotes()` returned `lstup_time` as a JavaScript date string instead of
+  Unix epoch seconds** ([#55](https://github.com/Kotak-Neo/kotak-neo-python/issues/55)).
+  The backend sometimes sends `lstup_time` as a `Date.toString()` rendering
+  (e.g. `"Fri Oct 30 2026 05:30:00 GMT+0530 (India Standard Time)"` on cash
+  segments) and, for a never-updated F&O contract, the exchange's 1900
+  "blank" placeholder (`"Mon Jan 01 1900 05:21:10 GMT+0521 ..."`).
+  `quotes()` now always returns `lstup_time` as the documented epoch-seconds
+  string, with the 1900 placeholder (or any negative value) reported as
+  `"0"` — the same convention the market-data WebSocket feed already uses
+  for `last_update_time`. Unrecognized values are passed through unchanged
+  and logged as `quotes_lstup_time_unrecognized`. The `quotes_received` /
+  `quotes_response_raw` log lines still show the value exactly as received.
+
 ## [3.0.14] - 2026-11-30
 
 ### New

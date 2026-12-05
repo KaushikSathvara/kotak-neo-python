@@ -157,7 +157,8 @@ def test_get_quotes_logs_per_quote_summary_at_info_and_raw_body_at_debug(
 
     response = QuotesAPI(api_client).get_quotes(instrument_tokens=instrument_tokens)
 
-    assert response == [quote]
+    # Returned to the caller normalized (issue #55); logged below as received.
+    assert response == [{**quote, "lstup_time": "0"}]
 
     assert len(info_calls) == 1
     event, kw = info_calls[0]
@@ -205,3 +206,71 @@ def test_get_quotes_json_decode_error(api_client, monkeypatch):
 
     assert response["Error"] == "Unexpected response format"
     assert response["StatusCode"] == 500
+
+
+# --- lstup_time normalization (issue #55) -----------------------------------
+
+import pytest  # noqa: E402
+
+from neo_api_client.services.quotes import _normalize_lstup_time  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        # Documented format passes through unchanged.
+        ("1782374657", "1782374657"),
+        (1782374657, "1782374657"),
+        # Cash segment: JS Date.toString() instead of epoch seconds.
+        ("Fri Oct 30 2026 05:30:00 GMT+0530 (India Standard Time)", "1793318400"),
+        # F&O never-updated contract: 1900 "blank" placeholder -> 0, matching
+        # the WebSocket feed's last_update_time convention.
+        ("Mon Jan 01 1900 05:21:10 GMT+0521 (India Standard Time)", "0"),
+        ("-2209008600", "0"),
+        (-2209008600, "0"),
+        # Without the trailing zone name / with a negative offset.
+        ("Thu Jan 01 1970 00:00:10 GMT+0000", "10"),
+        ("Wed Dec 31 1969 19:00:10 GMT-0500", "10"),
+    ],
+)
+def test_normalize_lstup_time(raw, expected):
+    assert _normalize_lstup_time(raw) == expected
+
+
+@pytest.mark.parametrize("raw", [None, "", "not a date", "Xyz Foo 99 2026 25:00:00 GMT+0530"])
+def test_normalize_lstup_time_leaves_unrecognized_values_unchanged(raw):
+    assert _normalize_lstup_time(raw) == raw
+
+
+def test_get_quotes_normalizes_lstup_time(requests_mock, api_client):
+    """quotes() returns lstup_time as epoch seconds even when the backend
+    sends a JS date string (issue #55)."""
+    instrument_tokens = [
+        {"exchange_segment": "nse_fo", "instrument_token": "41234"},
+        {"exchange_segment": "nse_cm", "instrument_token": "3045"},
+        {"exchange_segment": "nse_cm", "instrument_token": "1333"},
+    ]
+    url = api_client.configuration.get_url_details("quotes_neo_symbol").format(
+        neo_symbols="nse_fo|41234,nse_cm|3045,nse_cm|1333",
+        quote_type="all",
+    )
+    requests_mock.get(
+        url,
+        json=[
+            {
+                "exchange_token": "41234",
+                "display_symbol": "SBIN26NOV960CE",
+                "lstup_time": "Mon Jan 01 1900 05:21:10 GMT+0521 (India Standard Time)",
+            },
+            {
+                "exchange_token": "3045",
+                "display_symbol": "SBIN-EQ",
+                "lstup_time": "Fri Oct 30 2026 05:30:00 GMT+0530 (India Standard Time)",
+            },
+            {"exchange_token": "1333", "display_symbol": "HDFCBANK-EQ", "lstup_time": "1782374657"},
+        ],
+    )
+
+    response = QuotesAPI(api_client).get_quotes(instrument_tokens=instrument_tokens)
+
+    assert [q["lstup_time"] for q in response] == ["0", "1793318400", "1782374657"]

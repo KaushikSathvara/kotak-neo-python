@@ -1,10 +1,97 @@
+import re
 import urllib.parse
+from datetime import datetime, timedelta, timezone
 from json import JSONDecodeError
 
 from neo_api_client.logger import get_logger
 from neo_api_client.rest import rate_limit_headers
 
 logger = get_logger(__name__)
+
+# A JavaScript ``Date.prototype.toString()`` rendering, which the quotes
+# backend sometimes sends for ``lstup_time`` instead of the documented
+# epoch-seconds string, e.g.
+#   "Fri Oct 30 2026 05:30:00 GMT+0530 (India Standard Time)"
+#   "Mon Jan 01 1900 05:21:10 GMT+0521 (India Standard Time)"
+# Month names are matched explicitly (not via strptime's %b) so parsing does
+# not depend on the process locale.
+_JS_DATE_RE = re.compile(
+    r"^\s*[A-Za-z]{3}\s+(?P<mon>[A-Za-z]{3})\s+(?P<day>\d{1,2})\s+(?P<year>\d{4})\s+"
+    r"(?P<h>\d{2}):(?P<m>\d{2}):(?P<s>\d{2})\s+GMT(?P<sign>[+-])(?P<oh>\d{2})(?P<om>\d{2})"
+)
+_MONTHS = {
+    m: i
+    for i, m in enumerate(
+        ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"),
+        start=1,
+    )
+}
+
+
+def _normalize_lstup_time(value):
+    """Return ``lstup_time`` as the documented epoch-seconds string.
+
+    - Epoch seconds (int or numeric string) pass through as a string.
+    - A JavaScript ``Date.toString()`` string is converted to epoch seconds.
+    - The exchange's "blank" placeholder for a never-updated instrument
+      (1900-01-01, i.e. a negative epoch value) becomes ``"0"``, matching how
+      the market-data WebSocket feed reports the same case.
+    - Anything unrecognised (including ``None``) is returned unchanged.
+    """
+    if value is None or isinstance(value, bool):
+        return value
+
+    epoch = None
+    if isinstance(value, (int, float)):
+        epoch = int(value)
+    elif isinstance(value, str):
+        stripped = value.strip()
+        if re.fullmatch(r"-?\d+(\.\d+)?", stripped):
+            epoch = int(float(stripped))
+        else:
+            match = _JS_DATE_RE.match(stripped)
+            month = _MONTHS.get(match.group("mon").lower()) if match else None
+            if match and month:
+                try:
+                    offset = timedelta(hours=int(match.group("oh")), minutes=int(match.group("om")))
+                    if match.group("sign") == "-":
+                        offset = -offset
+                    dt = datetime(
+                        int(match.group("year")),
+                        month,
+                        int(match.group("day")),
+                        int(match.group("h")),
+                        int(match.group("m")),
+                        int(match.group("s")),
+                        tzinfo=timezone(offset),
+                    )
+                    epoch = int(dt.timestamp())
+                except ValueError:
+                    epoch = None
+
+    if epoch is None:
+        logger.warning("quotes_lstup_time_unrecognized", lstup_time=value)
+        return value
+    return str(max(epoch, 0))
+
+
+def _normalize_quote(q):
+    if isinstance(q, dict) and "lstup_time" in q:
+        return {**q, "lstup_time": _normalize_lstup_time(q["lstup_time"])}
+    return q
+
+
+def _normalize_quotes(body):
+    """Return a quotes response body with per-quote fields normalized.
+
+    Builds new containers rather than mutating ``body``, so the raw backend
+    response already handed to the logger is left exactly as received.
+    """
+    if isinstance(body, list):
+        return [_normalize_quote(q) for q in body]
+    if isinstance(body, dict) and isinstance(body.get("data"), list):
+        return {**body, "data": [_normalize_quote(q) for q in body["data"]]}
+    return body
 
 
 class QuotesAPI:
@@ -75,7 +162,9 @@ class QuotesAPI:
                 )
             logger.debug("quotes_response_raw", response=body)
 
-            return body
+            # Logged above as received from the backend (so an odd value can
+            # still be diagnosed); returned to the caller normalized.
+            return _normalize_quotes(body)
 
         except JSONDecodeError as e:
             return {
